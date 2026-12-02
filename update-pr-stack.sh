@@ -170,6 +170,17 @@ delete_merged_branch() {
     echo "⚠️ '$MERGED_BRANCH' was already deleted"
 }
 
+# Retargets each PR given to TARGET_BRANCH, then dies if GitHub refused any:
+# the run must stop before deleting the merged branch, which would close those
+# PRs. It tries them all first so that one refusal leaves no other PR behind.
+retarget_prs() {
+    local FAILED=()
+    for NUMBER in "$@"; do
+        try gh pr edit "$NUMBER" --base "$TARGET_BRANCH" || FAILED+=("#$NUMBER")
+    done
+    [[ "${#FAILED[@]}" -eq 0 ]] || die "could not retarget ${FAILED[*]} to $TARGET_BRANCH"
+}
+
 # Args: head branch, base branch, PR number. git commands use the branch; gh
 # commands use the number, since a head branch can carry several PRs.
 update_direct_target() {
@@ -402,10 +413,7 @@ main() {
     if git rev-parse --verify --quiet SQUASH_COMMIT^2 >/dev/null; then
         echo "✓ '$MERGED_BRANCH' was merged with a merge commit, not squashed; retargeting children without touching their heads"
         CHILDREN=$(list_child_prs) || die "could not list the PRs based on $MERGED_BRANCH"
-        while read -r NUMBER BRANCH; do
-            [[ -n "$BRANCH" ]] || continue
-            run gh pr edit "$NUMBER" --base "$TARGET_BRANCH"
-        done <<<"$CHILDREN"
+        retarget_prs $(cut -d' ' -f1 <<<"$CHILDREN")
         delete_merged_branch
         return 0
     fi
@@ -447,9 +455,7 @@ main() {
         run git push origin "${UPDATED_TARGETS[@]}"
     fi
 
-    for NUMBER in "${UPDATED_NUMBERS[@]}"; do
-        run gh pr edit "$NUMBER" --base "$TARGET_BRANCH"
-    done
+    retarget_prs "${UPDATED_NUMBERS[@]}"
 
     # Keep the branch for reference while conflicted PRs remain.
     if [[ "${#CONFLICTED_TARGETS[@]}" -eq 0 ]]; then
