@@ -170,15 +170,14 @@ delete_merged_branch() {
     echo "⚠️ '$MERGED_BRANCH' was already deleted"
 }
 
-# Retargets each PR given to TARGET_BRANCH, then dies if GitHub refused any:
-# the run must stop before deleting the merged branch, which would close those
-# PRs. It tries them all first so that one refusal leaves no other PR behind.
+# Retargets every PR given to TARGET_BRANCH, then dies if GitHub refused any:
+# the callers delete the merged branch next, which would close those PRs.
 retarget_prs() {
-    local FAILED=()
+    local FAILED=() NUMBER
     for NUMBER in "$@"; do
         try gh pr edit "$NUMBER" --base "$TARGET_BRANCH" || FAILED+=("#$NUMBER")
     done
-    [[ "${#FAILED[@]}" -eq 0 ]] || die "could not retarget ${FAILED[*]} to $TARGET_BRANCH"
+    [[ "${#FAILED[@]}" -eq 0 ]] || die "could not retarget ${FAILED[*]} to $TARGET_BRANCH; re-run this job to retry"
 }
 
 # Args: head branch, base branch, PR number. git commands use the branch; gh
