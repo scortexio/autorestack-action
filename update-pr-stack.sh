@@ -243,27 +243,27 @@ pr_has_conflict_label() {
     echo "$LABELS" | grep -q "^${CONFLICT_LABEL}$"
 }
 
-# Check if any other PRs with conflict label still depend on a given base branch
-# Returns 0 (true) if siblings exist, 1 (false) if no siblings
-# Dies when the PRs cannot be listed: answering "no siblings" on an API failure
-# makes the caller delete a branch a sibling may still need for its resolution.
-has_sibling_conflicts() {
+# Returns 0 (true) if an open PR other than EXCLUDE_BRANCH is based on
+# BASE_BRANCH: deleting BASE_BRANCH would close it. Such a PR need not carry the
+# conflict label: the squash-merge run may have died before retargeting it.
+# Dies when the PRs cannot be listed, since answering "no" would delete the
+# branch under those PRs.
+has_other_open_prs() {
     local BASE_BRANCH="$1"
     local EXCLUDE_BRANCH="$2"
 
-    # Find all open PRs with the conflict label that are based on BASE_BRANCH
-    local CONFLICTED_SIBLINGS
-    CONFLICTED_SIBLINGS=$(gh api "repos/{owner}/{repo}/pulls?base=$BASE_BRANCH&state=open&per_page=100" \
-        --paginate --jq ".[] | select(any(.labels[]; .name == \"$CONFLICT_LABEL\")) | .head.ref") \
-        || die "could not list conflicted PRs based on $BASE_BRANCH"
+    local HEADS
+    HEADS=$(gh api "repos/{owner}/{repo}/pulls?base=$BASE_BRANCH&state=open&per_page=100" \
+        --paginate --jq '.[].head.ref') \
+        || die "could not list the PRs based on $BASE_BRANCH"
 
-    for SIBLING in $CONFLICTED_SIBLINGS; do
-        if [[ "$SIBLING" != "$EXCLUDE_BRANCH" ]]; then
-            return 0  # Found a sibling still in conflict
+    for HEAD in $HEADS; do
+        if [[ "$HEAD" != "$EXCLUDE_BRANCH" ]]; then
+            return 0
         fi
     done
 
-    return 1  # No siblings with same base
+    return 1
 }
 
 # Give up on resuming the stack update: tell the user why on the PR, then drop
@@ -376,8 +376,8 @@ continue_after_resolution() {
     run gh pr edit "$PR_NUMBER" --remove-label "$CONFLICT_LABEL"
 
     # Check if old base branch should be deleted
-    if has_sibling_conflicts "$OLD_BASE" "$PR_BRANCH"; then
-        echo "⚠️ Keeping branch '$OLD_BASE' - still referenced by other conflicted PRs"
+    if has_other_open_prs "$OLD_BASE" "$PR_BRANCH"; then
+        echo "⚠️ Keeping branch '$OLD_BASE' - still the base of other open PRs"
     else
         echo "Deleting old base branch '$OLD_BASE' (no other PRs depend on it)"
         try git push origin ":$OLD_BASE" || echo "⚠️ Could not delete '$OLD_BASE' (may already be deleted)"
