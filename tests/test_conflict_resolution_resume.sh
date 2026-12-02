@@ -23,8 +23,8 @@ ok() { echo "✅ $1"; PASS=$((PASS+1)); }
 #   MOCK_LABELS         newline-separated labels returned by `pr view --json labels`
 #   MOCK_COMMENTS_FILE  file served as the body of our own PR comments
 #   MOCK_LABELS_FAIL    set to 1 to make `pr view --json labels` fail
-#   MOCK_PR_LIST_FAIL   set to 1 to make `pr list` fail
-#   MOCK_OTHER_PRS      JSON array of the other open PRs based on the old base
+#   MOCK_PR_LIST_FAIL   set to 1 to make the `gh api` PR listing fail
+#   MOCK_OTHER_PRS      JSON array of the open PRs based on the old base
 # The PR's base branch is not mocked: the script must take it from PR_BASE
 # (event payload), so a baseRefName query is an unhandled call and fails.
 make_mock_gh() {
@@ -352,14 +352,14 @@ git -C "$WORK" merge -q --no-edit main
 git -C "$WORK" push -q origin child
 MOCK_LABELS="autorestack-needs-conflict-resolution"
 PR_BASE="parent"
-MOCK_OTHER_PRS='[{"head": {"ref": "sibling"}, "labels": []}]'
+MOCK_OTHER_PRS='[{"number": 6}]'
 MOCK_COMMENTS_FILE="$WORK/comments.txt"
 { echo "### conflict"; echo; marker parent main "$SQUASH"; } > "$MOCK_COMMENTS_FILE"
 run_resume
-MOCK_OTHER_PRS=""
 
 grep -q "EXIT=" "$WORK/out.log" && fail "L: run should succeed"
 git -C "$ORIGIN" rev-parse --verify -q parent >/dev/null || fail "L: old base branch was deleted under an open PR"
+grep -q "still the base of #6" "$WORK/out.log" || fail "L: log does not name the PR keeping the branch"
 ok "L: old base branch kept while an unlabeled PR still targets it"
 
 echo

@@ -243,29 +243,6 @@ pr_has_conflict_label() {
     echo "$LABELS" | grep -q "^${CONFLICT_LABEL}$"
 }
 
-# Returns 0 (true) if an open PR other than EXCLUDE_BRANCH is based on
-# BASE_BRANCH: deleting BASE_BRANCH would close it. Such a PR need not carry the
-# conflict label: the squash-merge run may have died before retargeting it.
-# Dies when the PRs cannot be listed, since answering "no" would delete the
-# branch under those PRs.
-has_other_open_prs() {
-    local BASE_BRANCH="$1"
-    local EXCLUDE_BRANCH="$2"
-
-    local HEADS
-    HEADS=$(gh api "repos/{owner}/{repo}/pulls?base=$BASE_BRANCH&state=open&per_page=100" \
-        --paginate --jq '.[].head.ref') \
-        || die "could not list the PRs based on $BASE_BRANCH"
-
-    for HEAD in $HEADS; do
-        if [[ "$HEAD" != "$EXCLUDE_BRANCH" ]]; then
-            return 0
-        fi
-    done
-
-    return 1
-}
-
 # Give up on resuming the stack update: tell the user why on the PR, then drop
 # the conflict label so this action stops re-triggering. Used for the dead-end
 # cases where we cannot or must not finish automatically.
@@ -375,9 +352,14 @@ continue_after_resolution() {
     run gh pr edit "$PR_NUMBER" --base "$NEW_TARGET"
     run gh pr edit "$PR_NUMBER" --remove-label "$CONFLICT_LABEL"
 
-    # Check if old base branch should be deleted
-    if has_other_open_prs "$OLD_BASE" "$PR_BRANCH"; then
-        echo "⚠️ Keeping branch '$OLD_BASE' - still the base of other open PRs"
+    # Deleting the old base branch would close the open PRs still based on it.
+    # Die when they cannot be listed: answering "none" would delete it under them.
+    local OTHER_PRS
+    OTHER_PRS=$(gh api "repos/{owner}/{repo}/pulls?base=$OLD_BASE&state=open&per_page=100" \
+        --paginate --jq '.[] | "#\(.number)"') \
+        || die "could not list the PRs based on $OLD_BASE"
+    if [[ -n "$OTHER_PRS" ]]; then
+        echo "⚠️ Keeping branch '$OLD_BASE' - still the base of ${OTHER_PRS//$'\n'/ }"
     else
         echo "Deleting old base branch '$OLD_BASE' (no other PRs depend on it)"
         try git push origin ":$OLD_BASE" || echo "⚠️ Could not delete '$OLD_BASE' (may already be deleted)"
