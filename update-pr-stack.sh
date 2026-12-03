@@ -284,14 +284,6 @@ continue_after_resolution() {
     check_env_var "PR_BASE"
     check_env_var "GITHUB_REPOSITORY"
 
-    local STACK
-    STACK=$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq '.stack.number // empty') \
-        || die "could not read PR #$PR_NUMBER"
-    if [[ -n "$STACK" ]]; then
-        echo "✓ PR #$PR_NUMBER is in a GitHub native stack; leaving it alone"
-        return
-    fi
-
     echo "Checking if PR #$PR_NUMBER ($PR_BRANCH) needs continuation after conflict resolution..."
 
     # Check if the PR has the conflict label
@@ -408,7 +400,6 @@ main() {
     run git update-ref MERGED_TIP "$MERGED_TIP"
 
     CHILDREN=$(list_child_prs) || die "could not list the PRs based on $MERGED_BRANCH"
-
     # A merge-commit merge does not rewrite history: each child's head already
     # contains the merged branch's commits, and the merge commit carries them
     # into TARGET_BRANCH. The heads need no synthetic merge; just retarget the
