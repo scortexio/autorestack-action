@@ -101,14 +101,15 @@ has_squash_commit() {
         && git merge-base --is-ancestor SQUASH_COMMIT "$BRANCH"
 }
 
-# Echoes "<number> <head branch>" for each open PR based on the merged branch.
+# Echoes "<number> <head branch>" for each open PR based on the merged branch,
+# followed by " stacked" when the PR is in a GitHub native stack.
 # try, not run: callers run this in a command substitution, where a die would
 # only leave the subshell, so they capture the output and die themselves. An
 # unhandled failure here must not pass for "no children": the caller would
 # then delete the merged branch under the children it never saw.
 list_child_prs() {
     try gh api "repos/{owner}/{repo}/pulls?base=$MERGED_BRANCH&state=open&per_page=100" \
-        --paginate --jq '.[] | "\(.number) \(.head.ref)"'
+        --paginate --jq '.[] | "\(.number) \(.head.ref)\(if .stack then " stacked" else "" end)"'
 }
 
 # A failed git merge does not always leave a merge in progress: when the ref to
@@ -161,6 +162,10 @@ post_conflict_comment() {
 # already: a human clicking "Delete branch" right after the merge races this run.
 # Everything that matters is done at that point, so only that case stays green.
 delete_merged_branch() {
+    if [[ -n "$STACKED" ]]; then
+        echo "⚠️ Keeping branch '$MERGED_BRANCH' - still the base of ${STACKED//$'\n'/ }, in a GitHub native stack"
+        return
+    fi
     try git push --force-with-lease="$MERGED_BRANCH:MERGED_TIP" origin ":$MERGED_BRANCH" && return 0
     local RC=0
     try git ls-remote --exit-code --heads origin "refs/heads/$MERGED_BRANCH" >/dev/null || RC=$?
@@ -270,6 +275,14 @@ continue_after_resolution() {
     check_env_var "PR_NUMBER"
     check_env_var "PR_BASE"
     check_env_var "GITHUB_REPOSITORY"
+
+    local STACK
+    STACK=$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq '.stack.number // empty') \
+        || die "could not read PR #$PR_NUMBER"
+    if [[ -n "$STACK" ]]; then
+        echo "✓ PR #$PR_NUMBER is in a GitHub native stack; leaving it alone"
+        return
+    fi
 
     echo "Checking if PR #$PR_NUMBER ($PR_BRANCH) needs continuation after conflict resolution..."
 
@@ -387,13 +400,18 @@ main() {
     run git update-ref SQUASH_COMMIT "$SQUASH_COMMIT"
     run git update-ref MERGED_TIP "$MERGED_TIP"
 
+    # PRs in a GitHub native stack are left alone: GitHub refuses to change
+    # their base. Their base branch is then kept, or they would be closed.
+    CHILDREN=$(list_child_prs) || die "could not list the PRs based on $MERGED_BRANCH"
+    STACKED=$(sed -n 's/^\([0-9]*\) .* stacked$/#\1/p' <<<"$CHILDREN")
+    CHILDREN=$(grep -v ' stacked$' <<<"$CHILDREN" || true)
+
     # A merge-commit merge does not rewrite history: each child's head already
     # contains the merged branch's commits, and the merge commit carries them
     # into TARGET_BRANCH. The heads need no synthetic merge; just retarget the
     # children and delete the merged branch.
     if git rev-parse --verify --quiet SQUASH_COMMIT^2 >/dev/null; then
         echo "✓ '$MERGED_BRANCH' was merged with a merge commit, not squashed; retargeting children without touching their heads"
-        CHILDREN=$(list_child_prs) || die "could not list the PRs based on $MERGED_BRANCH"
         retarget_prs $(cut -d' ' -f1 <<<"$CHILDREN")
         delete_merged_branch
         return 0
@@ -405,8 +423,6 @@ main() {
     # last rebased copy; either way its tree carries the merged branch's full
     # content, which is all the single-merge re-parent reads from it.
 
-    # Find all PRs directly targeting the merged PR's head
-    CHILDREN=$(list_child_prs) || die "could not list the PRs based on $MERGED_BRANCH"
     INITIAL_NUMBERS=()
     INITIAL_TARGETS=()
     while read -r NUMBER BRANCH; do

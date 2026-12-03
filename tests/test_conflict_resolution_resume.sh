@@ -49,6 +49,8 @@ elif [[ "$1 $2" == "pr comment" ]]; then
     cat >/dev/null  # consume the -F - body
 elif [[ "$1 $2" == "pr edit" ]]; then
     :
+elif [[ "$1" == "api" && "$2" == */pulls/[0-9]* ]]; then
+    jq -r "$4" <<<"{\"stack\": ${MOCK_STACK:-null}}"
 elif [[ "$1" == "api" ]]; then
     [[ "${MOCK_PR_LIST_FAIL:-}" == 1 ]] && { echo "mock gh: pr list API down" >&2; exit 1; }
     while [[ "$1" != --jq ]]; do shift; done
@@ -105,6 +107,7 @@ run_resume() {
         MOCK_LABELS="$MOCK_LABELS" MOCK_LABELS_FAIL="${MOCK_LABELS_FAIL:-}" \
         MOCK_COMMENTS_FILE="$MOCK_COMMENTS_FILE" CALLS="$CALLS" \
         MOCK_PR_LIST_FAIL="${MOCK_PR_LIST_FAIL:-}" MOCK_OTHER_PRS="${MOCK_OTHER_PRS:-}" \
+        MOCK_STACK="${MOCK_STACK:-}" \
         bash "$ROOT_DIR/update-pr-stack.sh" >"$WORK/out.log" 2>&1 || echo "EXIT=$?" >>"$WORK/out.log"
 }
 
@@ -127,6 +130,20 @@ grep -q -- "--base" "$CALLS" && fail "A: base must NOT be edited"
 [[ "$(git -C "$WORK" rev-parse child)" == "$CHILD_BEFORE" ]] || fail "A: child branch was mutated"
 [[ "$(git -C "$ORIGIN" rev-parse child)" == "$CHILD_BEFORE" ]] || fail "A: child was pushed"
 ok "A: manual retarget detected, no branch mutation, label removed"
+
+# ---------------------------------------------------------------------------
+echo "### Scenario A2: PR is in a GitHub native stack -> left alone"
+setup_repo
+MOCK_LABELS="autorestack-needs-conflict-resolution"
+PR_BASE="parent"
+MOCK_COMMENTS_FILE="$WORK/comments.txt"
+{ echo "### conflict"; echo; marker parent main "$SQUASH"; } > "$MOCK_COMMENTS_FILE"
+MOCK_STACK='{"number": 7}'
+run_resume
+unset MOCK_STACK
+
+grep -q "gh pr \|git push" "$CALLS" && fail "A2: a stacked PR must not be touched"
+ok "A2: stacked PR left alone"
 
 # ---------------------------------------------------------------------------
 echo "### Scenario B: no state marker -> no mutation"

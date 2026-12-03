@@ -14,6 +14,7 @@ if [[ "$1" == "api" && "$2" == repos/*"/pulls?base="* ]]; then
     if [[ "$base" == "feature1" ]]; then
         # feature2 is a direct child of feature1 (PR #2)
         echo '2 feature2'
+        [[ -z "${MOCK_STACKED_CHILD:-}" ]] || echo '3 feature3 stacked'
     else
         # No other bases have direct children in our test scenario
         :

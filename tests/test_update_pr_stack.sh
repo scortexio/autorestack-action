@@ -213,6 +213,17 @@ else
     exit 1
 fi
 
+# A child in a GitHub native stack is left alone, and the merged branch it is
+# based on is kept.
+echo -e "\nRunning update script with a child in a native stack..."
+MOCK_STACKED_CHILD=1 run_update_pr_stack
+if grep -q "feature3\|pr edit 3\|origin :feature1" "$RUN_LOG"; then
+    echo "❌ a stacked child and its base branch must not be touched"
+    exit 1
+fi
+grep -q "Mock: gh pr edit 2 --base main" "$RUN_LOG" || { echo "❌ the unstacked child must still be retargeted"; exit 1; }
+echo "✅ Stacked child left alone, merged branch kept"
+
 # A failed children listing must fail the run before any mutation: silently
 # treating it as "no children" would delete the merged branch under the
 # children it never saw.
