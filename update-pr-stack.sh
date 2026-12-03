@@ -112,10 +112,14 @@ list_child_prs() {
         --paginate --jq '.[] | select(.stack | not) | "\(.number) \(.head.ref)"'
 }
 
-# Echoes "#<number>" for each open PR based on the given branch.
-prs_based_on() {
-    gh api "repos/{owner}/{repo}/pulls?base=$1&state=open&per_page=100" \
-        --paginate --jq '.[] | "#\(.number)"'
+# True, and says so, when open PRs are still based on the given branch: deleting
+# it would close them. Dies when they cannot be listed: answering "none" would
+# delete the branch under them.
+still_a_base() {
+    local PRS
+    PRS=$(gh api "repos/{owner}/{repo}/pulls?base=$1&state=open&per_page=100" \
+        --paginate --jq '.[] | "#\(.number)"') || die "could not list the PRs based on $1"
+    [[ -n "$PRS" ]] && echo "⚠️ Keeping branch '$1' - still the base of ${PRS//$'\n'/ }"
 }
 
 # A failed git merge does not always leave a merge in progress: when the ref to
@@ -168,12 +172,7 @@ post_conflict_comment() {
 # already: a human clicking "Delete branch" right after the merge races this run.
 # Everything that matters is done at that point, so only that case stays green.
 delete_merged_branch() {
-    local REMAINING
-    REMAINING=$(prs_based_on "$MERGED_BRANCH") || die "could not list the PRs based on $MERGED_BRANCH"
-    if [[ -n "$REMAINING" ]]; then
-        echo "⚠️ Keeping branch '$MERGED_BRANCH' - still the base of ${REMAINING//$'\n'/ }"
-        return
-    fi
+    still_a_base "$MERGED_BRANCH" && return
     try git push --force-with-lease="$MERGED_BRANCH:MERGED_TIP" origin ":$MERGED_BRANCH" && return 0
     local RC=0
     try git ls-remote --exit-code --heads origin "refs/heads/$MERGED_BRANCH" >/dev/null || RC=$?
@@ -375,14 +374,7 @@ continue_after_resolution() {
     run gh pr edit "$PR_NUMBER" --base "$NEW_TARGET"
     run gh pr edit "$PR_NUMBER" --remove-label "$CONFLICT_LABEL"
 
-    # Deleting the old base branch would close the open PRs still based on it.
-    # Die when they cannot be listed: answering "none" would delete it under them.
-    local OTHER_PRS
-    OTHER_PRS=$(prs_based_on "$OLD_BASE") \
-        || die "could not list the PRs based on $OLD_BASE"
-    if [[ -n "$OTHER_PRS" ]]; then
-        echo "⚠️ Keeping branch '$OLD_BASE' - still the base of ${OTHER_PRS//$'\n'/ }"
-    else
+    if ! still_a_base "$OLD_BASE"; then
         echo "Deleting old base branch '$OLD_BASE' (no other PRs depend on it)"
         try git push origin ":$OLD_BASE" || echo "⚠️ Could not delete '$OLD_BASE' (may already be deleted)"
     fi

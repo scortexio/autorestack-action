@@ -216,7 +216,7 @@ fi
 # The merged branch is kept while a PR (here one in a native stack, left out of
 # the children) is still based on it.
 MOCK_STACKED_CHILD=1 run_update_pr_stack
-if grep -q "origin :feature1" "$RUN_LOG"; then
+if ! grep -q "Keeping branch 'feature1' - still the base of #3" "$RUN_LOG"; then
     echo "❌ merged branch must be kept while a PR is based on it"
     exit 1
 fi

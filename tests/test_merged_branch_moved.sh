@@ -42,6 +42,8 @@ git fetch -q origin
 
 cat > "$MOCK_DIR/gh" <<'EOF'
 #!/bin/bash
+# '"#' only appears in the jq filter of the listing made before the branch
+# deletion, which gets no PR; the children listing gets one child.
 if [[ "$1" == "api" && "$*" != *'"#'* ]]; then echo "2 child"; fi
 EOF
 chmod +x "$MOCK_DIR/gh"
