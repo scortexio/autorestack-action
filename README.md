@@ -136,6 +136,7 @@ jobs:
 
 * Works with squash merges and rebase merges: both land the branch's content as new commits without merging its history, so the children are re-parented onto the landed tip (the squash commit, or the last copied commit of a rebase merge). A PR merged with a merge commit keeps its history, so the action only retargets its children and deletes the branch.
 * If a merge hits a conflict, you'll need to resolve it manually; pushing the resolution automatically continues the stack update
+* PRs in a [GitHub native stack](https://github.github.com/gh-stack/) are left alone, and so is a merged branch that one of them is based on.
 * Very large stacks might hit GitHub rate limits
 * Don't delete a merged branch yourself; the action deletes it once the child PRs are updated. If you delete it before the action runs, GitHub moves the child PRs onto the trunk without updating them, so their diffs show the parent's changes, and the run may fail.
 * Don't push to a branch after its PR is merged. If a child PR is waiting on a conflict resolution, the new commits end up recorded as merged in the child without their changes, and the action deletes the branch once the child is resolved.

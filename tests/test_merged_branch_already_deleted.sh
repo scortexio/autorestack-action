@@ -37,7 +37,9 @@ git --git-dir="$ORIGIN" update-ref -d refs/heads/parent
 
 cat > "$MOCK_DIR/gh" <<'MOCK'
 #!/bin/bash
-if [[ "$1" == "api" ]]; then echo "2 child"; fi
+# '"#' only appears in the jq filter of the listing made before the branch
+# deletion, which gets no PR; the children listing gets one child.
+if [[ "$1" == "api" && "$*" != *'"#'* ]]; then echo "2 child"; fi
 MOCK
 chmod +x "$MOCK_DIR/gh"
 

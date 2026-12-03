@@ -102,13 +102,28 @@ has_squash_commit() {
 }
 
 # Echoes "<number> <head branch>" for each open PR based on the merged branch.
+# PRs in a GitHub native stack are left out: GitHub refuses to change their base.
 # try, not run: callers run this in a command substitution, where a die would
 # only leave the subshell, so they capture the output and die themselves. An
 # unhandled failure here must not pass for "no children": the caller would
 # then delete the merged branch under the children it never saw.
 list_child_prs() {
     try gh api "repos/{owner}/{repo}/pulls?base=$MERGED_BRANCH&state=open&per_page=100" \
-        --paginate --jq '.[] | "\(.number) \(.head.ref)"'
+        --paginate --jq '.[] | select(.stack | not) | "\(.number) \(.head.ref)"'
+}
+
+# Args: a branch, then the numbers of the PRs just retargeted away from it.
+# True, and says so, when other open PRs are still based on the branch: deleting
+# it would close them. Dies when they cannot be listed: answering "none" would
+# delete the branch under them. The retargeted PRs are filtered out because
+# GitHub sometimes still lists a PR under its old base right after a retarget.
+still_a_base() {
+    local BRANCH="$1" PRS IFS=,
+    shift
+    PRS=$(gh api "repos/{owner}/{repo}/pulls?base=$BRANCH&state=open&per_page=100" \
+        --paginate --jq ".[] | select(.number | IN(${*:-empty}) | not) | \"#\\(.number)\"") \
+        || die "could not list the PRs based on $BRANCH"
+    [[ -n "$PRS" ]] && echo "⚠️ Keeping branch '$BRANCH' - still the base of ${PRS//$'\n'/ }"
 }
 
 # A failed git merge does not always leave a merge in progress: when the ref to
@@ -155,12 +170,14 @@ post_conflict_comment() {
     run gh pr edit "$PR_NUMBER" --add-label "$CONFLICT_LABEL"
 }
 
+# Args: the numbers of the PRs just retargeted away from the merged branch.
 # Deleting a PR's base branch closes the PR, so callers must retarget first.
 # The lease keeps commits pushed to the branch after the merge: they are in
 # neither the squash commit nor the children. The branch can also be gone
 # already: a human clicking "Delete branch" right after the merge races this run.
 # Everything that matters is done at that point, so only that case stays green.
 delete_merged_branch() {
+    still_a_base "$MERGED_BRANCH" "$@" && return
     try git push --force-with-lease="$MERGED_BRANCH:MERGED_TIP" origin ":$MERGED_BRANCH" && return 0
     local RC=0
     try git ls-remote --exit-code --heads origin "refs/heads/$MERGED_BRANCH" >/dev/null || RC=$?
@@ -362,15 +379,7 @@ continue_after_resolution() {
     run gh pr edit "$PR_NUMBER" --base "$NEW_TARGET"
     run gh pr edit "$PR_NUMBER" --remove-label "$CONFLICT_LABEL"
 
-    # Deleting the old base branch would close the open PRs still based on it.
-    # Die when they cannot be listed: answering "none" would delete it under them.
-    local OTHER_PRS
-    OTHER_PRS=$(gh api "repos/{owner}/{repo}/pulls?base=$OLD_BASE&state=open&per_page=100" \
-        --paginate --jq '.[] | "#\(.number)"') \
-        || die "could not list the PRs based on $OLD_BASE"
-    if [[ -n "$OTHER_PRS" ]]; then
-        echo "⚠️ Keeping branch '$OLD_BASE' - still the base of ${OTHER_PRS//$'\n'/ }"
-    else
+    if ! still_a_base "$OLD_BASE" "$PR_NUMBER"; then
         echo "Deleting old base branch '$OLD_BASE' (no other PRs depend on it)"
         try git push origin ":$OLD_BASE" || echo "⚠️ Could not delete '$OLD_BASE' (may already be deleted)"
     fi
@@ -387,15 +396,15 @@ main() {
     run git update-ref SQUASH_COMMIT "$SQUASH_COMMIT"
     run git update-ref MERGED_TIP "$MERGED_TIP"
 
+    CHILDREN=$(list_child_prs) || die "could not list the PRs based on $MERGED_BRANCH"
     # A merge-commit merge does not rewrite history: each child's head already
     # contains the merged branch's commits, and the merge commit carries them
     # into TARGET_BRANCH. The heads need no synthetic merge; just retarget the
     # children and delete the merged branch.
     if git rev-parse --verify --quiet SQUASH_COMMIT^2 >/dev/null; then
         echo "✓ '$MERGED_BRANCH' was merged with a merge commit, not squashed; retargeting children without touching their heads"
-        CHILDREN=$(list_child_prs) || die "could not list the PRs based on $MERGED_BRANCH"
         retarget_prs $(cut -d' ' -f1 <<<"$CHILDREN")
-        delete_merged_branch
+        delete_merged_branch $(cut -d' ' -f1 <<<"$CHILDREN")
         return 0
     fi
 
@@ -405,8 +414,6 @@ main() {
     # last rebased copy; either way its tree carries the merged branch's full
     # content, which is all the single-merge re-parent reads from it.
 
-    # Find all PRs directly targeting the merged PR's head
-    CHILDREN=$(list_child_prs) || die "could not list the PRs based on $MERGED_BRANCH"
     INITIAL_NUMBERS=()
     INITIAL_TARGETS=()
     while read -r NUMBER BRANCH; do
@@ -440,7 +447,7 @@ main() {
 
     # Keep the branch for reference while conflicted PRs remain.
     if [[ "${#CONFLICTED_TARGETS[@]}" -eq 0 ]]; then
-        delete_merged_branch
+        delete_merged_branch "${UPDATED_NUMBERS[@]}"
     else
         echo "⚠️ Keeping branch '$MERGED_BRANCH' - still referenced by conflicted PRs: ${CONFLICTED_TARGETS[*]}"
     fi
