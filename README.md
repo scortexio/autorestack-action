@@ -42,7 +42,7 @@ After you manually resolve the conflict and push:
 2. The action detects the conflict label
 3. Updates the PR's base branch to trunk
 4. Removes the conflict label
-5. Deletes the old base branch (if no other conflicted PRs still depend on it)
+5. Deletes the old base branch (if no other open PRs are still based on it)
 
 ---
 

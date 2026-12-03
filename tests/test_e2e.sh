@@ -94,7 +94,7 @@
 #   - The push triggers the 'synchronize' event on PR3
 #   - The action detects the conflict label and removes it
 #   - Updates PR3's base branch to main
-#   - Deletes feature2 branch (no other conflicted PRs depend on it)
+#   - Deletes feature2 branch (no other open PRs are based on it)
 #   - NOTE: feature4 is NOT updated (indirect children are not modified)
 #
 # SCENARIO 3: Sibling Conflicts (Steps 16-22)
@@ -1098,7 +1098,7 @@ else
     exit 1
 fi
 
-# Verify feature2 was deleted after resolution (no other conflicted PRs depend on it)
+# Verify feature2 was deleted after resolution (no other open PRs are based on it)
 echo >&2 "Checking that feature2 branch was deleted after resolution..."
 log_cmd git fetch origin --prune
 if git show-ref --verify --quiet refs/remotes/origin/feature2; then

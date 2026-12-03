@@ -23,7 +23,8 @@ ok() { echo "✅ $1"; PASS=$((PASS+1)); }
 #   MOCK_LABELS         newline-separated labels returned by `pr view --json labels`
 #   MOCK_COMMENTS_FILE  file served as the body of our own PR comments
 #   MOCK_LABELS_FAIL    set to 1 to make `pr view --json labels` fail
-#   MOCK_PR_LIST_FAIL   set to 1 to make `pr list` fail
+#   MOCK_PR_LIST_FAIL   set to 1 to make the `gh api` PR listing fail
+#   MOCK_OTHER_PRS      JSON array of the open PRs based on the old base
 # The PR's base branch is not mocked: the script must take it from PR_BASE
 # (event payload), so a baseRefName query is an unhandled call and fails.
 make_mock_gh() {
@@ -50,7 +51,8 @@ elif [[ "$1 $2" == "pr edit" ]]; then
     :
 elif [[ "$1" == "api" ]]; then
     [[ "${MOCK_PR_LIST_FAIL:-}" == 1 ]] && { echo "mock gh: pr list API down" >&2; exit 1; }
-    :  # no sibling conflicts
+    while [[ "$1" != --jq ]]; do shift; done
+    jq -r "$2" <<<"${MOCK_OTHER_PRS:-[]}"
 elif [[ "$1 $2" == "label create" ]]; then
     :
 else
@@ -102,7 +104,7 @@ run_resume() {
         GH="$MOCK_DIR/mock_gh.sh" GIT="$MOCK_DIR/mock_git.sh" \
         MOCK_LABELS="$MOCK_LABELS" MOCK_LABELS_FAIL="${MOCK_LABELS_FAIL:-}" \
         MOCK_COMMENTS_FILE="$MOCK_COMMENTS_FILE" CALLS="$CALLS" \
-        MOCK_PR_LIST_FAIL="${MOCK_PR_LIST_FAIL:-}" \
+        MOCK_PR_LIST_FAIL="${MOCK_PR_LIST_FAIL:-}" MOCK_OTHER_PRS="${MOCK_OTHER_PRS:-}" \
         bash "$ROOT_DIR/update-pr-stack.sh" >"$WORK/out.log" 2>&1 || echo "EXIT=$?" >>"$WORK/out.log"
 }
 
@@ -260,11 +262,11 @@ grep -q "remove-label" "$CALLS" && fail "H: label must NOT be touched on an API 
 ok "H: labels API failure fails the run instead of skipping the resume"
 
 # ---------------------------------------------------------------------------
-echo "### Scenario I: listing sibling conflicts fails -> keep the old base branch"
+echo "### Scenario I: listing the other PRs fails -> keep the old base branch"
 setup_repo
-# Same successful-resume setup as scenario C, but the sibling listing that
-# decides whether the old base branch can be deleted fails. Answering "no
-# siblings" there would delete a branch another conflicted PR still needs.
+# Same successful-resume setup as scenario C, but the PR listing that decides
+# whether the old base branch can be deleted fails. Answering "no other PRs"
+# there would delete the branch under them.
 git -C "$WORK" merge -q --no-edit main
 git -C "$WORK" push -q origin child
 MOCK_LABELS="autorestack-needs-conflict-resolution"
@@ -274,11 +276,12 @@ MOCK_PR_LIST_FAIL=1
 MOCK_COMMENTS_FILE="$WORK/comments.txt"
 { echo "### conflict"; echo; marker parent main "$SQUASH"; } > "$MOCK_COMMENTS_FILE"
 run_resume
+MOCK_PR_LIST_FAIL=""
 
 grep -q "EXIT=" "$WORK/out.log" || fail "I: run should have failed"
 git -C "$ORIGIN" rev-parse --verify -q parent >/dev/null || fail "I: old base branch was deleted on an API failure"
 grep -q -- "push origin :parent" "$CALLS" && fail "I: deletion must not be attempted"
-ok "I: sibling-listing API failure keeps the old base branch"
+ok "I: PR-listing API failure keeps the old base branch"
 
 # ---------------------------------------------------------------------------
 echo "### Scenario J: head lacks the squash commit -> re-post the comment, keep the label"
@@ -339,6 +342,25 @@ grep -q "gh pr comment" "$CALLS" || fail "K: conflict comment not re-posted"
 grep -q "remove-label" "$CALLS" && fail "K: label must NOT be removed"
 grep -q -- "--base" "$CALLS" && fail "K: base must NOT be edited"
 ok "K: plain merge of the target is not accepted as a resolution"
+
+# ---------------------------------------------------------------------------
+echo "### Scenario L: another open PR still based on the old base -> keep it"
+setup_repo
+# The other PR has no conflict label: the squash-merge run updated its head
+# but died before retargeting it. Deleting the old base would close it.
+git -C "$WORK" merge -q --no-edit main
+git -C "$WORK" push -q origin child
+MOCK_LABELS="autorestack-needs-conflict-resolution"
+PR_BASE="parent"
+MOCK_OTHER_PRS='[{"number": 6}]'
+MOCK_COMMENTS_FILE="$WORK/comments.txt"
+{ echo "### conflict"; echo; marker parent main "$SQUASH"; } > "$MOCK_COMMENTS_FILE"
+run_resume
+
+grep -q "EXIT=" "$WORK/out.log" && fail "L: run should succeed"
+git -C "$ORIGIN" rev-parse --verify -q parent >/dev/null || fail "L: old base branch was deleted under an open PR"
+grep -q "still the base of #6" "$WORK/out.log" || fail "L: log does not name the PR keeping the branch"
+ok "L: old base branch kept while an unlabeled PR still targets it"
 
 echo
 echo "All conflict-resume tests passed 🎉 ($PASS scenarios)"
