@@ -127,6 +127,11 @@
 # Tests that merging a PR with no children simply deletes the branch
 # and the action completes successfully.
 #
+# SCENARIO 7: Child in a GitHub native stack (Steps 32-34)
+# ---------------------------------------------------------
+# Tests that a child PR in a native stack is left alone and its base branch
+# kept, while an unstacked sibling is updated.
+#
 # =============================================================================
 set -e # Exit immediately if a command exits with a non-zero status.
 # set -x # Debugging: print commands as they are executed
@@ -1635,6 +1640,76 @@ fi
 echo >&2 "--- No Children Scenario Test Completed Successfully ---"
 
 
+# --- SCENARIO 7: Child in a GitHub native stack ---
+# ===================================================================================
+# Setup:
+#   - Create main <- feature15 <- (feature16 <- feature17, feature18)
+#   - Put feature16 and feature17 in a native stack; feature15 stays out of it
+#
+# Expected Behavior:
+#   - After merging feature15, feature16 keeps its head and its base
+#   - feature15 is kept
+#   - feature18 is updated and retargeted to main
+# ===================================================================================
+
+echo >&2 "--- Testing Native Stack Scenario ---"
+
+echo >&2 "32. Creating a native stack on top of an unstacked PR..."
+log_cmd git checkout main
+log_cmd git pull origin main
+
+log_cmd git checkout -b feature15 main
+edit_and_commit "Add feature 15" 2 "Feature 15 content line 2"
+create_pr feature15 main "Feature 15" "This is PR 15" PR15_URL PR15_NUM
+
+log_cmd git checkout -b feature16 feature15
+edit_and_commit "Add feature 16" 6 "Feature 16 content line 6"
+create_pr feature16 feature15 "Feature 16" "This is PR 16, in a native stack" PR16_URL PR16_NUM
+FEATURE16_SHA=$(git rev-parse feature16)
+
+log_cmd git checkout -b feature17 feature16
+edit_and_commit "Add feature 17" 10 "Feature 17 content line 10"
+create_pr feature17 feature16 "Feature 17" "This is PR 17, in a native stack" PR17_URL PR17_NUM
+
+log_cmd git checkout -b feature18 feature15
+edit_and_commit "Add feature 18" 13 "Feature 18 content line 13"
+create_pr feature18 feature15 "Feature 18" "This is PR 18, not in a stack" PR18_URL PR18_NUM
+
+log_cmd gh api -X POST "/repos/$REPO_FULL_NAME/stacks" --input - <<< "{\"pull_requests\":[$PR16_NUM,$PR17_NUM]}" >/dev/null
+
+echo >&2 "33. Squash merging PR #$PR15_NUM (feature15)..."
+merge_pr_with_retry "$PR15_URL"
+MERGE_COMMIT_SHA15=$(gh pr view "$PR15_URL" --repo "$REPO_FULL_NAME" --json mergeCommit -q .mergeCommit.oid)
+
+if ! wait_for_workflow "$PR15_NUM" "feature15" "$MERGE_COMMIT_SHA15" "success"; then
+    echo >&2 "Workflow for PR15 merge did not complete successfully."
+    exit 1
+fi
+
+echo >&2 "34. Verifying native stack outcome..."
+log_cmd git fetch origin --prune
+
+if [[ "$(git rev-parse origin/feature16)" != "$FEATURE16_SHA" ]]; then
+    echo >&2 "❌ Verification Failed: stacked branch 'feature16' was pushed to."
+    exit 1
+fi
+PR16_BASE=$(gh pr view "$PR16_NUM" --repo "$REPO_FULL_NAME" --json baseRefName --jq .baseRefName)
+if [[ "$PR16_BASE" != "feature15" ]]; then
+    echo >&2 "❌ Verification Failed: stacked PR #$PR16_NUM was retargeted to '$PR16_BASE'."
+    exit 1
+fi
+if ! git show-ref --verify --quiet refs/remotes/origin/feature15; then
+    echo >&2 "❌ Verification Failed: 'feature15' was deleted under stacked PR #$PR16_NUM."
+    exit 1
+fi
+wait_for_pr_base_change "$PR18_NUM" "main"
+if ! git merge-base --is-ancestor "$MERGE_COMMIT_SHA15" origin/feature18; then
+    echo >&2 "❌ Verification Failed: 'feature18' does not contain the squash commit."
+    exit 1
+fi
+echo >&2 "✅ Verification Passed: stacked PR left alone, its base kept, unstacked sibling updated."
+
+echo >&2 "--- Native Stack Scenario Test Completed Successfully ---"
 
 
 # --- Test Succeeded ---
