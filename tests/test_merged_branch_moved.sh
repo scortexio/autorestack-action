@@ -42,7 +42,7 @@ git fetch -q origin
 
 cat > "$MOCK_DIR/gh" <<'EOF'
 #!/bin/bash
-if [[ "$1" == "api" ]]; then echo "2 child"; fi
+if [[ "$1" == "api" && "$*" != *'"#'* ]]; then echo "2 child"; fi
 EOF
 chmod +x "$MOCK_DIR/gh"
 

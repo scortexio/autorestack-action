@@ -37,7 +37,7 @@ git --git-dir="$ORIGIN" update-ref -d refs/heads/parent
 
 cat > "$MOCK_DIR/gh" <<'MOCK'
 #!/bin/bash
-if [[ "$1" == "api" ]]; then echo "2 child"; fi
+if [[ "$1" == "api" && "$*" != *'"#'* ]]; then echo "2 child"; fi
 MOCK
 chmod +x "$MOCK_DIR/gh"
 
