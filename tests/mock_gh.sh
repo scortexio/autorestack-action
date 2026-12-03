@@ -11,10 +11,13 @@ if [[ "$1" == "api" && "$2" == repos/*"/pulls?base="* ]]; then
     # Open PRs based on a branch (already --jq filtered to "<number> <head>").
     base="${2#*pulls\?base=}"
     base="${base%%&*}"
-    if [[ "$base" == "feature1" ]]; then
+    if [[ "$*" == *'"#'* ]]; then
+        # PRs still based on the branch once the children are retargeted: only
+        # one in a native stack, which the children listing leaves out.
+        [[ -z "${MOCK_STACKED_CHILD:-}" ]] || echo '#3'
+    elif [[ "$base" == "feature1" ]]; then
         # feature2 is a direct child of feature1 (PR #2)
         echo '2 feature2'
-        [[ -z "${MOCK_STACKED_CHILD:-}" ]] || echo '3 feature3 stacked'
     else
         # No other bases have direct children in our test scenario
         :

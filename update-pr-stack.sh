@@ -101,15 +101,21 @@ has_squash_commit() {
         && git merge-base --is-ancestor SQUASH_COMMIT "$BRANCH"
 }
 
-# Echoes "<number> <head branch>" for each open PR based on the merged branch,
-# followed by " stacked" when the PR is in a GitHub native stack.
+# Echoes "<number> <head branch>" for each open PR based on the merged branch.
+# PRs in a GitHub native stack are left out: GitHub refuses to change their base.
 # try, not run: callers run this in a command substitution, where a die would
 # only leave the subshell, so they capture the output and die themselves. An
 # unhandled failure here must not pass for "no children": the caller would
 # then delete the merged branch under the children it never saw.
 list_child_prs() {
     try gh api "repos/{owner}/{repo}/pulls?base=$MERGED_BRANCH&state=open&per_page=100" \
-        --paginate --jq '.[] | "\(.number) \(.head.ref)\(if .stack then " stacked" else "" end)"'
+        --paginate --jq '.[] | select(.stack | not) | "\(.number) \(.head.ref)"'
+}
+
+# Echoes "#<number>" for each open PR based on the given branch.
+prs_based_on() {
+    gh api "repos/{owner}/{repo}/pulls?base=$1&state=open&per_page=100" \
+        --paginate --jq '.[] | "#\(.number)"'
 }
 
 # A failed git merge does not always leave a merge in progress: when the ref to
@@ -162,8 +168,10 @@ post_conflict_comment() {
 # already: a human clicking "Delete branch" right after the merge races this run.
 # Everything that matters is done at that point, so only that case stays green.
 delete_merged_branch() {
-    if [[ -n "$STACKED" ]]; then
-        echo "⚠️ Keeping branch '$MERGED_BRANCH' - still the base of ${STACKED//$'\n'/ }, in a GitHub native stack"
+    local REMAINING
+    REMAINING=$(prs_based_on "$MERGED_BRANCH") || die "could not list the PRs based on $MERGED_BRANCH"
+    if [[ -n "$REMAINING" ]]; then
+        echo "⚠️ Keeping branch '$MERGED_BRANCH' - still the base of ${REMAINING//$'\n'/ }"
         return
     fi
     try git push --force-with-lease="$MERGED_BRANCH:MERGED_TIP" origin ":$MERGED_BRANCH" && return 0
@@ -378,8 +386,7 @@ continue_after_resolution() {
     # Deleting the old base branch would close the open PRs still based on it.
     # Die when they cannot be listed: answering "none" would delete it under them.
     local OTHER_PRS
-    OTHER_PRS=$(gh api "repos/{owner}/{repo}/pulls?base=$OLD_BASE&state=open&per_page=100" \
-        --paginate --jq '.[] | "#\(.number)"') \
+    OTHER_PRS=$(prs_based_on "$OLD_BASE") \
         || die "could not list the PRs based on $OLD_BASE"
     if [[ -n "$OTHER_PRS" ]]; then
         echo "⚠️ Keeping branch '$OLD_BASE' - still the base of ${OTHER_PRS//$'\n'/ }"
@@ -400,11 +407,7 @@ main() {
     run git update-ref SQUASH_COMMIT "$SQUASH_COMMIT"
     run git update-ref MERGED_TIP "$MERGED_TIP"
 
-    # PRs in a GitHub native stack are left alone: GitHub refuses to change
-    # their base. Their base branch is then kept, or they would be closed.
     CHILDREN=$(list_child_prs) || die "could not list the PRs based on $MERGED_BRANCH"
-    STACKED=$(sed -n 's/^\([0-9]*\) .* stacked$/#\1/p' <<<"$CHILDREN")
-    CHILDREN=$(grep -v ' stacked$' <<<"$CHILDREN" || true)
 
     # A merge-commit merge does not rewrite history: each child's head already
     # contains the merged branch's commits, and the merge commit carries them
